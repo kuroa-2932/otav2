@@ -1,6 +1,5 @@
 {
   "name": "tubed-js",
-  "main": "tubed.js",
-  "compatibility_date": "2026-08-01",
-  "compatibility_flags": ["nodejs_compat"]
+  "main": "Tubed.js",
+  "compatibility_date": "2027-01-01"
 }
