@@ -78,6 +78,29 @@ async function innertube(endpoint, body, name = 'web') {
   return json;
 }
 
+// ログイン必須の web_creator を除いた全クライアントを候補にする
+let browseClients = ['web', 'android', 'ios', 'tv', 'android_vr', 'visionos', 'web_embedded', 'tv_embedded'];
+
+async function fetchWithClientFallback(path, payload) {
+  let lastErr;
+  for (const name of [...browseClients]) {
+    try {
+      const res = await innertube(path, payload, name);
+      // 成功したクライアントを先頭に移動（次回は最初からこれを使う）
+      if (browseClients[0] !== name) {
+        browseClients = [name, ...browseClients.filter((c) => c !== name)];
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      // 403 以外のエラー（400やタイムアウトなど）なら即座に終了
+      if (!String(e.message).includes('403')) throw e;
+      visitorData = undefined;
+    }
+  }
+  throw lastErr;
+}
+
 // ---- レスポンス解析 ----
 function* walk(node) {
   if (!node || typeof node !== 'object') return;
