@@ -5,6 +5,7 @@
  */
 import { env } from 'cloudflare:workers';
 
+const BASE = '/api/v3';
 const HL = env.HL || 'ja';
 const GL = env.GL || 'JP';
 const CHUNK = 10 * 1024 * 1024; // googlevideo からは分割して取得する
@@ -177,7 +178,8 @@ async function home(req) {
   return { basedOn, results: videos.slice(0, 40) };
 }
 
-async function info(videoId) {
+async function info(videoId, origin) {
+  const streamUrl = `${origin}${BASE}/stream?v=${videoId}`;
   const [{ data }, next] = await Promise.all([getPlayer(videoId), innertube('next', { videoId })]);
   const d = data.videoDetails ?? {};
   const s = data.streamingData;
@@ -192,9 +194,9 @@ async function info(videoId) {
     isLive: Boolean(d.isLive),
     keywords: d.keywords ?? [],
     thumbnails: d.thumbnail?.thumbnails ?? [],
-    stream: `/api/v3/stream?v=${videoId}`,
-    video: `/api/v3/stream?v=${videoId}&type=video`,
-    audio: `/api/v3/stream?v=${videoId}&type=audio`,
+    stream: streamUrl,
+    video: `${streamUrl}&type=video`,
+    audio: `${streamUrl}&type=audio`,
     hls: Boolean(s.hlsManifestUrl),
     formats: [...(s.formats ?? []), ...(s.adaptiveFormats ?? [])].filter((f) => f.url).map((f) => ({
       itag: f.itag, mimeType: f.mimeType, quality: f.qualityLabel ?? f.audioQuality, bitrate: f.bitrate,
@@ -220,7 +222,7 @@ async function proxyHls(videoId, url, ua, range) {
   const type = r.headers.get('content-type') ?? 'application/octet-stream';
 
   if (/mpegurl/i.test(type)) {
-    const local = (u) => `/api/v3/stream?v=${videoId}&u=${encodeURIComponent(new URL(u, r.url).href)}`;
+    const local = (u) => `${BASE}/stream?v=${videoId}&u=${encodeURIComponent(new URL(u, r.url).href)}`;
     const playlist = (await r.text()).split('\n').map((line) => {
       if (line.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (_, u) => `URI="${local(u)}"`);
       return line.trim() ? local(line.trim()) : line;
@@ -435,14 +437,22 @@ function videoIdOf(params) {
 async function route(req) {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
   if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'GET のみ対応');
-  const { pathname, searchParams } = new URL(req.url);
+  const { pathname, searchParams, origin } = new URL(req.url);
+  if (pathname !== BASE && !pathname.startsWith(`${BASE}/`)) throw new HttpError(404, 'Not Found');
 
-  switch (pathname) {
-    case '/api/v3/search': return Response.json(await search(searchParams));
-    case '/api/v3/home':
+  // 末尾の "/" はあってもなくてもよい
+  switch (pathname.slice(BASE.length).replace(/\/$/, '')) {
+    case '':
+      return Response.json({
+        name: 'Tubed.js',
+        version: 'v3',
+        endpoints: ['search?q=', 'home', 'info?v=', 'stream?v='].map((e) => `${origin}${BASE}/${e}`),
+      });
+    case '/search': return Response.json(await search(searchParams));
+    case '/home':
       return Response.json(await home(req), { headers: { Vary: 'X-Watch-History', 'Cache-Control': 'private, no-store' } });
-    case '/api/v3/info': return Response.json(await info(videoIdOf(searchParams)));
-    case '/api/v3/stream': return stream(req, videoIdOf(searchParams), searchParams);
+    case '/info': return Response.json(await info(videoIdOf(searchParams), origin));
+    case '/stream': return stream(req, videoIdOf(searchParams), searchParams);
     default: throw new HttpError(404, 'Not Found');
   }
 }
