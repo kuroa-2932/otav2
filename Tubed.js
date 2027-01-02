@@ -420,8 +420,10 @@ async function stream(req, videoId, params) {
 // ---- Worker ----
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'X-Watch-History, Range',
-  'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+  'Access-Control-Allow-Methods': '*',
+  'Access-Control-Allow-Headers': '*',
+  'Access-Control-Expose-Headers': '*',
+  'Access-Control-Max-Age': '86400',
 };
 
 function videoIdOf(params) {
@@ -456,6 +458,9 @@ export default {
     }
     res = new Response(res.body, res);
     for (const [name, value] of Object.entries(CORS)) res.headers.set(name, value);
+    // '*' に含まれない Authorization なども、要求されたヘッダーをそのまま返して許可する
+    const asked = req.headers.get('Access-Control-Request-Headers');
+    if (asked) res.headers.set('Access-Control-Allow-Headers', asked);
     return res;
   },
 };
