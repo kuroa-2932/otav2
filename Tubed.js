@@ -9,7 +9,8 @@ const BASE = '/api/v3';
 const HL = env.HL || 'ja';
 const EMBED_URL = env.EMBED_URL || 'https://www.google.com/'; // YouTube 以外の URL
 // player で試す順番。前から順に、再生用の URL が取れるまで試す
-const PLAYER_CLIENTS = (env.PLAYER_CLIENTS || 'web_embedded,tv_embedded,visionos,ios').split(',');
+const PLAYER_CLIENTS = (env.PLAYER_CLIENTS
+  || 'visionos,ios,android,android_vr,web_embedded,tv_embedded,tv,web,web_creator').split(',');
 const GL = env.GL || 'JP';
 const CHUNK = 10 * 1024 * 1024; // googlevideo からは分割して取得する
 const HOME_FALLBACK = ['音楽', 'ゲーム', 'ニュース']; // 履歴が無いとき
@@ -19,12 +20,21 @@ const MAX_MUX_SECONDS = Number(env.MAX_MUX_SECONDS) || 1800;
 
 // ---- InnerTube クライアント (古くなったらここを更新) ----
 const CLIENTS = {
-  web: { id: 1, clientName: 'WEB', clientVersion: '2.20260708.00.00',
+  web: { id: 1, js: true, clientName: 'WEB', clientVersion: '2.20260708.00.00',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' },
-  web_embedded: { id: 56, embedded: true, clientName: 'WEB_EMBEDDED_PLAYER', clientVersion: '2.20260708.00.00',
+  web_embedded: { id: 56, js: true, embedded: true, clientName: 'WEB_EMBEDDED_PLAYER', clientVersion: '2.20260708.00.00',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' },
-  tv_embedded: { id: 85, embedded: true, clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER', clientVersion: '2.0',
+  tv_embedded: { id: 85, js: true, embedded: true, clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER', clientVersion: '2.0',
     userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1' },
+  tv: { id: 7, js: true, clientName: 'TVHTML5', clientVersion: '7.20260707.07.00',
+    userAgent: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)' },
+  web_creator: { id: 62, js: true, clientName: 'WEB_CREATOR', clientVersion: '1.20260708.06.00', // ログイン必須
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' },
+  android: { id: 3, clientName: 'ANDROID', clientVersion: '21.26.364', androidSdkVersion: 30, osName: 'Android', osVersion: '11',
+    userAgent: 'com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip' },
+  android_vr: { id: 28, clientName: 'ANDROID_VR', clientVersion: '1.65.10', deviceMake: 'Oculus', deviceModel: 'Quest 3',
+    androidSdkVersion: 32, osName: 'Android', osVersion: '12L',
+    userAgent: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip' },
   visionos: { id: 101, clientName: 'VISIONOS', clientVersion: '1.02', deviceMake: 'Apple',
     deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.5.23O471',
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15' },
@@ -40,7 +50,7 @@ class HttpError extends Error {
 let visitorData;
 
 async function innertube(endpoint, body, name = 'web') {
-  const { id, embedded, ...client } = CLIENTS[name];
+  const { id, js, embedded, ...client } = CLIENTS[name];
   const headers = {
     'Content-Type': 'application/json',
     'User-Agent': client.userAgent,
@@ -127,20 +137,18 @@ function parseVideos(json) {
 // ---- player (キャッシュ付き) ----
 const cache = new Map();
 
-async function getPlayer(videoId, fresh = false) {
+async function getPlayer(videoId, skip = new Set()) {
   const hit = cache.get(videoId);
-  if (!fresh && hit && hit.expires > Date.now()) return hit;
+  if (hit && !skip.has(hit.client) && hit.expires > Date.now()) return hit;
 
   let reason = '再生できません';
-  // 取り直し (403 のあと) では、埋め込み以外を使う
-  const others = PLAYER_CLIENTS.filter((name) => !CLIENTS[name]?.embedded);
-  for (const name of fresh && others.length ? others : PLAYER_CLIENTS) {
+  for (const name of PLAYER_CLIENTS.filter((n) => CLIENTS[n] && !skip.has(n))) {
     try {
       const data = await innertube('player', { videoId, contentCheckOk: true, racyCheckOk: true }, name);
       const sd = data.streamingData;
       const direct = [...(sd?.formats ?? []), ...(sd?.adaptiveFormats ?? [])].some((f) => f.url);
-      // 埋め込み系は署名の解読が必要な形式や HLS だけなら使わない
-      const usable = direct || (!CLIENTS[name].embedded && sd?.hlsManifestUrl);
+      // JS が必要なクライアントは、直接 URL がなければ使わない (HLS も解読が必要)
+      const usable = direct || (!CLIENTS[name].js && sd?.hlsManifestUrl);
       if (data.playabilityStatus?.status === 'OK' && usable) {
         const entry = { data, client: name, ua: CLIENTS[name].userAgent, expires: Date.now() + 3600_000 };
         if (cache.size >= 500) cache.delete(cache.keys().next().value);
@@ -287,18 +295,26 @@ const getRange = (format, ua, from, to) => fetch(assertMediaUrl(format.url), {
   headers: { 'User-Agent': ua, Range: `bytes=${from}-${to}` },
 });
 
-// フォーマットと全体サイズを確定する。失敗したら URL を取り直して一度だけ再試行
+// フォーマットと全体サイズを確定する。403 などなら、そのクライアントを除いて次を試す
 async function resolveMedia(videoId, params) {
-  for (const fresh of [false, true]) {
-    const player = await getPlayer(videoId, fresh);
+  const skip = new Set();
+  let status = 404;
+  while (skip.size < 4) {
+    const player = await getPlayer(videoId, skip);
     const format = pickFormat(player.data.streamingData, params);
-    if (!format) throw new HttpError(404, '該当するフォーマットがありません');
-    const probe = await getRange(format, player.ua, 0, 0);
-    const total = Number(probe.headers.get('content-range')?.split('/')[1] ?? format.contentLength);
-    await probe.body?.cancel();
-    if (probe.ok && total) return { format, ua: player.ua, total };
+    if (format) {
+      // 先頭だけ通って後で 403 になる場合があるので、末尾の 1 バイトで確認する
+      const last = Number(format.contentLength) - 1 || 0;
+      const probe = await getRange(format, player.ua, last, last);
+      const total = Number(probe.headers.get('content-range')?.split('/')[1] ?? format.contentLength);
+      await probe.body?.cancel();
+      if (probe.ok && total) return { format, ua: player.ua, total };
+      console.log(`media ${player.client}: ${probe.status}`);
+      status = 502;
+    }
+    skip.add(player.client);
   }
-  throw new HttpError(502, 'googlevideo から取得できません');
+  throw new HttpError(status, status === 404 ? '該当するフォーマットがありません' : 'googlevideo から取得できません');
 }
 
 // ---- FFmpeg API で合体 ----
