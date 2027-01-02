@@ -192,7 +192,7 @@ async function search(params) {
   const q = params.get('q');
   const continuation = params.get('continuation');
   if (!q && !continuation) throw new HttpError(400, 'q が必要です');
-  const json = await innertube('search', continuation ? { continuation } : { query: q });
+  const json = await fetchWithClientFallback('search', continuation ? { continuation } : { query: q });
   return {
     query: q,
     results: parseVideos(json),
@@ -205,7 +205,7 @@ async function home(req) {
   const history = [...new Set(String(req.headers.get('x-watch-history') ?? '')
     .split(/[^\w-]+/).filter((id) => id.length === 11))];
   const seeds = history.slice(0, 5);
-  const related = await Promise.allSettled(seeds.map((videoId) => innertube('next', { videoId })));
+  const related = await Promise.allSettled(seeds.map((videoId) => fetchWithClientFallback('next', { videoId })));
 
   // 新しい履歴ほど、関連順位が高いほど高得点。複数の履歴に出た動画は加点
   const seen = new Set(history);
@@ -235,7 +235,7 @@ async function home(req) {
 
 async function info(videoId, origin) {
   const streamUrl = `${origin}${BASE}/stream?v=${videoId}`;
-  const [{ data, client }, next] = await Promise.all([getPlayer(videoId), innertube('next', { videoId })]);
+  const [{ data, client }, next] = await Promise.all([getPlayer(videoId), fetchWithClientFallback('next', { videoId })]);
   const d = data.videoDetails ?? {};
   const s = data.streamingData;
   return {
