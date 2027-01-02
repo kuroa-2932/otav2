@@ -1,12 +1,15 @@
 /**
  * Tubed.js - InnerTube を使う API (Cloudflare Workers / nodejs_compat)
  * 起動: npx wrangler dev   公開: npx wrangler deploy
- * 変数: HL, GL, FFMPEG_API, FFMPEG_UPLOAD_URL, MAX_MUX_SECONDS
+ * 変数: HL, GL, PLAYER_CLIENTS, EMBED_URL, FFMPEG_API, FFMPEG_UPLOAD_URL, MAX_MUX_SECONDS
  */
 import { env } from 'cloudflare:workers';
 
 const BASE = '/api/v3';
 const HL = env.HL || 'ja';
+const EMBED_URL = env.EMBED_URL || 'https://www.google.com/'; // YouTube 以外の URL
+// player で試す順番。前から順に、再生用の URL が取れるまで試す
+const PLAYER_CLIENTS = (env.PLAYER_CLIENTS || 'web_embedded,tv_embedded,visionos,ios').split(',');
 const GL = env.GL || 'JP';
 const CHUNK = 10 * 1024 * 1024; // googlevideo からは分割して取得する
 const HOME_FALLBACK = ['音楽', 'ゲーム', 'ニュース']; // 履歴が無いとき
@@ -18,6 +21,10 @@ const MAX_MUX_SECONDS = Number(env.MAX_MUX_SECONDS) || 1800;
 const CLIENTS = {
   web: { id: 1, clientName: 'WEB', clientVersion: '2.20260708.00.00',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' },
+  web_embedded: { id: 56, embedded: true, clientName: 'WEB_EMBEDDED_PLAYER', clientVersion: '2.20260708.00.00',
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' },
+  tv_embedded: { id: 85, embedded: true, clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER', clientVersion: '2.0',
+    userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1' },
   visionos: { id: 101, clientName: 'VISIONOS', clientVersion: '1.02', deviceMake: 'Apple',
     deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.5.23O471',
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15' },
@@ -33,7 +40,7 @@ class HttpError extends Error {
 let visitorData;
 
 async function innertube(endpoint, body, name = 'web') {
-  const { id, ...client } = CLIENTS[name];
+  const { id, embedded, ...client } = CLIENTS[name];
   const headers = {
     'Content-Type': 'application/json',
     'User-Agent': client.userAgent,
@@ -42,10 +49,17 @@ async function innertube(endpoint, body, name = 'web') {
     Origin: 'https://www.youtube.com',
   };
   if (visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+  if (embedded) headers.Referer = EMBED_URL;
   const r = await fetch(`https://www.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ context: { client: { ...client, hl: HL, gl: GL, visitorData } }, ...body }),
+    body: JSON.stringify({
+      context: {
+        client: { ...client, hl: HL, gl: GL, visitorData },
+        ...(embedded && { thirdParty: { embedUrl: EMBED_URL } }),
+      },
+      ...body,
+    }),
     signal: AbortSignal.timeout(15000),
   });
   if (!r.ok) throw new HttpError(502, `InnerTube ${endpoint}: ${r.status}`);
@@ -118,16 +132,26 @@ async function getPlayer(videoId, fresh = false) {
   if (!fresh && hit && hit.expires > Date.now()) return hit;
 
   let reason = '再生できません';
-  for (const name of ['visionos', 'ios']) {
-    const data = await innertube('player', { videoId, contentCheckOk: true, racyCheckOk: true }, name);
-    const s = data.streamingData;
-    if (data.playabilityStatus?.status === 'OK' && s) {
-      const entry = { data, ua: CLIENTS[name].userAgent, expires: Date.now() + 3600_000 };
-      if (cache.size >= 500) cache.delete(cache.keys().next().value);
-      cache.set(videoId, entry);
-      return entry;
+  // 取り直し (403 のあと) では、埋め込み以外を使う
+  const others = PLAYER_CLIENTS.filter((name) => !CLIENTS[name]?.embedded);
+  for (const name of fresh && others.length ? others : PLAYER_CLIENTS) {
+    try {
+      const data = await innertube('player', { videoId, contentCheckOk: true, racyCheckOk: true }, name);
+      const sd = data.streamingData;
+      const direct = [...(sd?.formats ?? []), ...(sd?.adaptiveFormats ?? [])].some((f) => f.url);
+      // 埋め込み系は署名の解読が必要な形式や HLS だけなら使わない
+      const usable = direct || (!CLIENTS[name].embedded && sd?.hlsManifestUrl);
+      if (data.playabilityStatus?.status === 'OK' && usable) {
+        const entry = { data, client: name, ua: CLIENTS[name].userAgent, expires: Date.now() + 3600_000 };
+        if (cache.size >= 500) cache.delete(cache.keys().next().value);
+        cache.set(videoId, entry);
+        return entry;
+      }
+      reason = data.playabilityStatus?.reason ?? reason;
+      console.log(`player ${name}: ${data.playabilityStatus?.status} ${usable ? '' : '(直接URLなし)'}`);
+    } catch (err) {
+      console.log(`player ${name}: ${err.message}`);
     }
-    reason = data.playabilityStatus?.reason ?? reason;
   }
   throw new HttpError(404, reason);
 }
@@ -180,11 +204,12 @@ async function home(req) {
 
 async function info(videoId, origin) {
   const streamUrl = `${origin}${BASE}/stream?v=${videoId}`;
-  const [{ data }, next] = await Promise.all([getPlayer(videoId), innertube('next', { videoId })]);
+  const [{ data, client }, next] = await Promise.all([getPlayer(videoId), innertube('next', { videoId })]);
   const d = data.videoDetails ?? {};
   const s = data.streamingData;
   return {
     id: videoId,
+    playerClient: client,
     title: d.title,
     description: d.shortDescription,
     channel: { id: d.channelId, name: d.author },
