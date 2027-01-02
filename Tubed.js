@@ -12,7 +12,7 @@ const EMBED_URL = env.EMBED_URL || 'https://www.google.com/'; // YouTube 以外�
 const PLAYER_CLIENTS = (env.PLAYER_CLIENTS
   || 'visionos,ios,android,android_vr,web_embedded,tv_embedded,tv,web,web_creator').split(',');
 const GL = env.GL || 'JP';
-const CHUNK = 10 * 1024 * 1024; // googlevideo からは分割して取得する
+const CHUNK = 25 * 1024 * 1024; // googlevideo からは分割して取得する
 const HOME_FALLBACK = ['音楽', 'ゲーム', 'ニュース']; // 履歴が無いとき
 const FFMPEG_API = env.FFMPEG_API || 'https://render-ffmpeg-api-7ue5.onrender.com';
 const UPLOAD_URL = env.FFMPEG_UPLOAD_URL || `${FFMPEG_API}/upload`;
