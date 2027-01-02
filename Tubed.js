@@ -94,7 +94,7 @@ async function fetchWithClientFallback(path, payload) {
     } catch (e) {
       lastErr = e;
       // 403 以外のエラー（400やタイムアウトなど）なら即座に終了
-      if (!String(e.message).includes('403')) throw e;
+      if (!/400|403/.test(String(e.message))) throw e;
       visitorData = undefined;
     }
   }
@@ -224,7 +224,7 @@ async function home(req) {
 
   if (!videos.length) {
     const lists = await Promise.all(HOME_FALLBACK.map(async (query) =>
-      parseVideos(await innertube('search', { query }))));
+      parseVideos(await fetchWithClientFallback('search', { query }))));
     const mixed = lists.flatMap((list) => list.map((video, rank) => ({ video, rank })))
       .sort((a, b) => a.rank - b.rank)
       .filter(({ video }) => !seen.has(video.id));
